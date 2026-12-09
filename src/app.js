@@ -443,6 +443,52 @@ function getSelectedColumnsInfo(sql, tableColumns) {
   return included;
 }
 
+// ---------- Join-Spalten aus der Abfrage ----------
+// Findet Gleichheitsbedingungen wie "m.Name = g.Mountain" (in ON und WHERE, auch in Unterabfragen)
+// und loest Aliase auf echte Tabellen und Spalten auf. Unbekanntes wird ignoriert.
+function stripSqlNoise(sql) {
+  return sql
+    .replace(/--[^\n]*/g, ' ')
+    .replace(/\/\*[\s\S]*?\*\//g, ' ')
+    .replace(/'(?:[^']|'')*'/g, "''");
+}
+
+function findColumn(table, name) {
+  const lower = String(name).toLowerCase();
+  for (const def of TABLE_COLUMNS[table] || []) {
+    const c = def.split(' ')[0];
+    if (c.toLowerCase() === lower) return c;
+  }
+  return null;
+}
+
+function extractJoinColumns(sql) {
+  if (!sql || !sql.trim() || !ALL_TABLE_NAMES.length) return [];
+  let text;
+  try { text = stripSqlNoise(sql); } catch (e) { return []; }
+  const aliasMap = buildAliasMap(text, ALL_TABLE_NAMES);
+  const re = /\b([A-Za-z_]\w*)\s*\.\s*([A-Za-z_]\w*)\s*=\s*([A-Za-z_]\w*)\s*\.\s*([A-Za-z_]\w*)\b/g;
+  const out = [];
+  const seen = new Set();
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    const ta = aliasMap[m[1].toLowerCase()];
+    const tb = aliasMap[m[3].toLowerCase()];
+    if (!ta || !tb) continue;
+    const ca = findColumn(ta, m[2]);
+    const cb = findColumn(tb, m[4]);
+    if (!ca || !cb) continue;
+    if (ta === tb && ca === cb) continue; // z. B. g2.Country = g.Country (gleiche Spalte)
+    const key = [ta + '.' + ca, tb + '.' + cb].sort().join('=');
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ a: { table: ta, col: ca }, b: { table: tb, col: cb } });
+  }
+  return out;
+}
+
+const pairKey = (a, b) => [a, b].sort().join('|');
+
 function renderERDiagram(sql) {
   const ER_COL = erColors();
   const el = document.getElementById('viz-er');
@@ -467,6 +513,31 @@ function renderERDiagram(sql) {
     if (usedSet.has(a) && usedSet.has(b)) activePath.push([a, b, via]);
   }
 
+  // Join-Bedingungen auf Spaltenebene, nur wenn beide Tabellen sichtbar ausgeklappt sind
+  const colJoins = extractJoinColumns(sql).filter(j =>
+    pos[j.a.table] && pos[j.b.table] && pos[j.a.table].open && pos[j.b.table].open);
+  const joinedPairs = new Set(colJoins.map(j => pairKey(j.a.table, j.b.table)));
+  const joinColsByTable = {};
+  for (const j of colJoins) {
+    for (const s of [j.a, j.b]) {
+      if (!joinColsByTable[s.table]) joinColsByTable[s.table] = new Set();
+      joinColsByTable[s.table].add(s.col.toLowerCase());
+    }
+  }
+  const condsByPair = {};
+  for (const j of colJoins) {
+    const k = pairKey(j.a.table, j.b.table);
+    if (!condsByPair[k]) condsByPair[k] = [];
+    condsByPair[k].push(`${j.a.table}.${j.a.col} = ${j.b.table}.${j.b.col}`);
+  }
+
+  // Mitte einer Spaltenzeile in einer ausgeklappten Box
+  function rowY(p, table, col) {
+    const cols = TABLE_COLUMNS[table] || [];
+    const i = cols.findIndex(d => d.split(' ')[0] === col);
+    return p.y + ER_HEAD_H + 10 + Math.max(0, i) * ER_ROW_H - 3;
+  }
+
   // Ankerpunkt einer Box zu einer Zielspalte hin.
   function anchor(p, towardCol) {
     const midY = p.y + (p.open ? ER_HEAD_H / 2 : p.h / 2);
@@ -479,7 +550,8 @@ function renderERDiagram(sql) {
   for (const [a, b, via] of ER_EDGES) {
     const pa = pos[a], pb = pos[b];
     if (!pa || !pb) continue;
-    const active = usedSet.has(a) && usedSet.has(b);
+    // Ist die Verknuepfung schon spaltengenau gezeichnet, bleibt die Tabellenlinie im Hintergrund
+    const active = usedSet.has(a) && usedSet.has(b) && !joinedPairs.has(pairKey(a, b));
     const dim = hasQuery && !active;
     const stroke = active ? ER_COL.edgeActive : (dim ? ER_COL.edgeDim : ER_COL.edge);
     const sw = active ? 1.8 : 0.8;
@@ -499,6 +571,27 @@ function renderERDiagram(sql) {
       d = `M ${A.x} ${A.y} C ${mx} ${A.y}, ${mx} ${B.y}, ${B.x} ${B.y}`;
     }
     edgesSvg += `<path d="${d}" fill="none" stroke="${stroke}" stroke-width="${sw}"><title>${escapeHtml(a)} → ${escapeHtml(b)}: ${escapeHtml(edgeVia(via, LANG))}</title></path>`;
+  }
+
+  // Spaltengenaue Join-Linien, z. B. Mountain.Name -> geo_Mountain.Mountain
+  let dotsSvg = '';
+  for (const j of colJoins) {
+    const pa = pos[j.a.table], pb = pos[j.b.table];
+    const ya = rowY(pa, j.a.table, j.a.col), yb = rowY(pb, j.b.table, j.b.col);
+    let xa, xb, d;
+    if (pa.col < pb.col) { xa = pa.x + pa.w; xb = pb.x; }
+    else if (pa.col > pb.col) { xa = pa.x; xb = pb.x + pb.w; }
+    else { xa = pa.x + pa.w; xb = pb.x + pb.w; }
+    if (pa.col === pb.col) {
+      const bow = 18 + Math.abs(ya - yb) * 0.12;
+      d = `M ${xa} ${ya} C ${xa + bow} ${ya}, ${xb + bow} ${yb}, ${xb} ${yb}`;
+    } else {
+      const mx = (xa + xb) / 2;
+      d = `M ${xa} ${ya} C ${mx} ${ya}, ${mx} ${yb}, ${xb} ${yb}`;
+    }
+    const label = `${j.a.table}.${j.a.col} = ${j.b.table}.${j.b.col}`;
+    edgesSvg += `<path d="${d}" fill="none" stroke="${ER_COL.edgeActive}" stroke-width="1.6"><title>${escapeHtml(label)}</title></path>`;
+    dotsSvg += `<circle cx="${xa}" cy="${ya}" r="2.4" fill="${ER_COL.edgeActive}" /><circle cx="${xb}" cy="${yb}" r="2.4" fill="${ER_COL.edgeActive}" />`;
   }
 
   // Knoten
@@ -525,9 +618,10 @@ function renderERDiagram(sql) {
         const spaceIdx = colDef.indexOf(' ');
         const colName = spaceIdx === -1 ? colDef : colDef.slice(0, spaceIdx);
         const ty = p.y + ER_HEAD_H + 10 + i * ER_ROW_H;
-        const excluded = includedSet && !includedSet.has(colName.toLowerCase());
-        const fill = excluded ? ER_COL.colOff : ER_COL.col;
-        const deco = excluded ? ' text-decoration="line-through"' : '';
+        const isJoin = !!(joinColsByTable[name] && joinColsByTable[name].has(colName.toLowerCase()));
+        const excluded = !isJoin && includedSet && !includedSet.has(colName.toLowerCase());
+        const fill = isJoin ? ER_COL.edgeActive : (excluded ? ER_COL.colOff : ER_COL.col);
+        const deco = excluded ? ' text-decoration="line-through"' : (isJoin ? ' font-weight="700"' : '');
         box += `<text x="${p.x + 8}" y="${ty}" font-size="9" font-family="ui-monospace, monospace" fill="${fill}"${deco}>${escapeHtml(colName)}</text>`;
       });
     }
@@ -536,7 +630,7 @@ function renderERDiagram(sql) {
   }
 
   const svg = `<svg id="er-svg" viewBox="0 0 ${ER_VIEWBOX.w} ${viewH}" width="100%" height="${erHeight}" preserveAspectRatio="xMidYMin meet">
-    <g id="er-viewport" transform="${erTransform()}">${edgesSvg}${nodesSvg}</g>
+    <g id="er-viewport" transform="${erTransform()}">${edgesSvg}${nodesSvg}${dotsSvg}</g>
   </svg>`;
 
   const statusLabel = lastDetectionSource === 'sql' ? 'SQL-Plan' : 'Regex-Fallback';
@@ -553,10 +647,30 @@ function renderERDiagram(sql) {
       <span class="er-hint-text">${T.erHint}</span>
     </div>`;
 
-  if (activePath.length) {
+  // Liste unter dem Diagramm: echte Bedingung aus der Abfrage, sonst die aus dem Schema
+  const pathRows = [];
+  const listed = new Set();
+  for (const [a, b, via] of activePath) {
+    const k = pairKey(a, b);
+    if (condsByPair[k]) {
+      if (listed.has(k)) continue;
+      listed.add(k);
+      pathRows.push([a, b, condsByPair[k].join(' AND ')]);
+    } else {
+      pathRows.push([a, b, edgeVia(via, LANG)]);
+    }
+  }
+  for (const j of colJoins) { // Joins ohne hinterlegte Beziehung, z. B. Country.Capital = City.Name
+    const k = pairKey(j.a.table, j.b.table);
+    if (listed.has(k)) continue;
+    listed.add(k);
+    pathRows.push([j.a.table, j.b.table, condsByPair[k].join(' AND ')]);
+  }
+
+  if (pathRows.length) {
     html += `<div class="path-block"><div class="path-title">${T.joinPath}</div>`;
-    for (const [a, b, via] of activePath) {
-      html += `<div class="path-row"><span class="path-pair">${escapeHtml(a)} ↔ ${escapeHtml(b)}</span><span class="path-via">${escapeHtml(edgeVia(via, LANG))}</span></div>`;
+    for (const [a, b, via] of pathRows) {
+      html += `<div class="path-row"><span class="path-pair">${escapeHtml(a)} ↔ ${escapeHtml(b)}</span><span class="path-via">${escapeHtml(via)}</span></div>`;
     }
     html += `</div>`;
   } else if (hasQuery && usedInDiagram.size > 1) {
