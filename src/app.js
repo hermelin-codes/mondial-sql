@@ -346,7 +346,7 @@ function errorSnippet(full, pos, len) {
 function makeErrTag() {
   const tag = document.createElement('span');
   tag.className = 'err-tag';
-  tag.textContent = T.errx.tag;
+  tag.textContent = T.errx.tag + ': ';
   return tag;
 }
 
@@ -407,10 +407,7 @@ function showError(query, message, lead) {
     const box = document.createElement('div');
     box.className = 'err-explain';
     box.appendChild(makeErrTag());
-    const strong = document.createElement('strong');
-    strong.textContent = why[0];
-    box.appendChild(strong);
-    box.appendChild(document.createTextNode(' ' + why[1]));
+    box.appendChild(document.createTextNode(why[0] + ' ' + why[1]));
     errorArea.appendChild(box);
   }
 
