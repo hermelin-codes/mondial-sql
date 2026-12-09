@@ -1019,7 +1019,78 @@ document.getElementById('sql-input').addEventListener('input', () => { syncEdito
 document.getElementById('sql-input').addEventListener('input', (e) => {
   updateViz(e.target.value);
 });
+// ---------- Tab zum Einruecken ----------
+const INDENT = '  '; // wie der Formatter: 2 Leerzeichen
+let tabEscapes = false; // nach Escape darf Tab den Editor verlassen (Tastaturnutzer)
+
+// Ersetzt von..bis durch text, behaelt dabei die Undo-Historie (Strg+Z)
+function replaceRange(ta, from, to, text, selStart, selEnd) {
+  ta.setSelectionRange(from, to);
+  const expected = ta.value.slice(0, from) + text + ta.value.slice(to);
+  const ok = document.execCommand && document.execCommand('insertText', false, text);
+  if (!ok || ta.value !== expected) {
+    ta.value = expected;
+    ta.dispatchEvent(new Event('input'));
+  }
+  ta.setSelectionRange(selStart, selEnd);
+}
+
+function handleTab(ta, outdent) {
+  const v = ta.value;
+  const selStart = ta.selectionStart;
+  const selEnd = ta.selectionEnd;
+  const multiLine = v.slice(selStart, selEnd).includes('\n');
+
+  // Einfacher Tab ohne Auswahl oder in einer Zeile: bis zum naechsten Tabstopp einfuegen
+  if (!outdent && !multiLine) {
+    const col = selStart - (v.lastIndexOf('\n', selStart - 1) + 1);
+    const pad = INDENT.length - (col % INDENT.length);
+    const text = ' '.repeat(pad);
+    replaceRange(ta, selStart, selEnd, text, selStart + pad, selStart + pad);
+    return;
+  }
+
+  // Alle betroffenen Zeilen ein- bzw. ausruecken
+  const blockStart = v.lastIndexOf('\n', selStart - 1) + 1;
+  // Endet die Auswahl direkt am Zeilenanfang, gehoert diese Zeile nicht mehr dazu
+  const lastChar = selEnd > selStart && v[selEnd - 1] === '\n' ? selEnd - 1 : selEnd;
+  let blockEnd = v.indexOf('\n', lastChar);
+  if (blockEnd === -1) blockEnd = v.length;
+
+  const lines = v.slice(blockStart, blockEnd).split('\n');
+  const removed = []; // pro Zeile: wie viele Zeichen vorne dazukamen (+) oder wegfielen (-)
+  const changed = lines.map(line => {
+    if (!outdent) {
+      removed.push(INDENT.length);
+      return INDENT + line;
+    }
+    const lead = line.match(/^( {1,2}|\t)/);
+    const n = lead ? lead[0].length : 0;
+    removed.push(-n);
+    return line.slice(n);
+  });
+  const text = changed.join('\n');
+  if (text === v.slice(blockStart, blockEnd)) return;
+
+  // Auswahl so mitziehen, dass sie auf demselben Text bleibt
+  const firstDelta = removed[0];
+  const totalDelta = removed.reduce((a, b) => a + b, 0);
+  const newStart = selStart === blockStart ? blockStart : Math.max(blockStart, selStart + firstDelta);
+  const newEnd = selEnd + totalDelta;
+  replaceRange(ta, blockStart, blockEnd, text, newStart, Math.max(newStart, newEnd));
+}
+
 document.getElementById('sql-input').addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    tabEscapes = true;
+  } else if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.isComposing) {
+    if (tabEscapes) { tabEscapes = false; return; } // Fokus darf weiterwandern
+    e.preventDefault();
+    handleTab(e.target, e.shiftKey);
+    return;
+  } else if (e.key !== 'Shift') {
+    tabEscapes = false;
+  }
   if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
     e.preventDefault();
     runQuery();
