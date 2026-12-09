@@ -127,15 +127,302 @@ function renderResults(results) {
   });
 }
 
-function showError(query, message) {
+// ---------- Ausfuehrlichere Fehlermeldungen ----------
+// 1. Vermutete Fehlerstelle (Zeile, Spalte, Ausschnitt mit ^^^), 2. Erklaerung mit Tipp,
+// darunter "Meintest du …?" und die Originalmeldung von SQLite.
+
+let errorMark = null; // { value, s, e }: Stelle im Editor, die unterstrichen wird, solange sich nichts aendert
+
+const SQL_TOKEN_RE = /'(?:[^']|'')*'?|"(?:[^"]|"")*"?|`[^`]*`?|\[[^\]]*\]?|--[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|[A-Za-z_][A-Za-z0-9_]*|\|\||<=|>=|<>|!=|==|\S/g;
+
+function sqlTokens(sql) {
+  const toks = [];
+  const re = new RegExp(SQL_TOKEN_RE.source, 'g');
+  let m;
+  while ((m = re.exec(sql)) !== null) {
+    if (m[0] === '') { re.lastIndex++; continue; }
+    if (/^(--|\/\*)/.test(m[0])) continue;
+    toks.push({ s: m.index, e: m.index + m[0].length, t: m[0], u: m[0].toUpperCase() });
+    if (toks.length > 5000) break;
+  }
+  return toks;
+}
+
+const isWordTok = (t) => !!t && /^[A-Za-z_]\w*$/.test(t.t);
+const isKeywordTok = (t) => isWordTok(t) && SQL_HL_KEYWORDS.has(t.t.toLowerCase());
+const isNameTok = (t) => !!t && ((isWordTok(t) && !isKeywordTok(t)) || /^["`[]/.test(t.t));
+
+// Nur uebersetzen, nichts ausfuehren: prueft, ob SQLite den Text bis hierhin schon als falsch erkennt
+function syntaxErrorIn(text) {
+  try {
+    for (const st of db.iterateStatements(text)) st.free();
+    return null;
+  } catch (e) {
+    return String(e.message || e);
+  }
+}
+
+// Kleinstes Stueck der Abfrage, das schon einen Syntaxfehler hat -> sein letztes Wort ist die Fehlerstelle
+function locateSyntaxError(sql, toks) {
+  if (!db || toks.length > 1500) return -1;
+  for (let i = 0; i < toks.length; i++) {
+    const r = syntaxErrorIn(sql.slice(0, toks[i].e));
+    if (r && /syntax error|unrecognized token/i.test(r)) return i;
+  }
+  return -1;
+}
+
+const findTok = (toks, pred, from) => {
+  for (let i = from || 0; i < toks.length; i++) if (pred(toks[i], i)) return i;
+  return -1;
+};
+
+// Liefert { i: Tokenindex } oder { end: true } oder null
+function locateError(query, message, toks, hint) {
+  let m;
+  if (/incomplete input/i.test(message)) return { end: true };
+  if (/syntax error|unrecognized token/i.test(message)) {
+    let i = locateSyntaxError(query, toks);
+    // Falsch geschriebenes Schluesselwort (FORM statt FROM): SQLite stolpert erst ein Wort spaeter
+    if (hint && hint.dataset.kind === 'keyword' && hint.dataset.wrong) {
+      const w = hint.dataset.wrong;
+      const j = findTok(toks, t => t.t === w);
+      if (j !== -1 && (i === -1 || j <= i)) i = j;
+    }
+    // Syntax aus anderen Dialekten: das fremde Wort selbst markieren
+    const foreign = findTok(toks, (t, k) => t.u === 'MINUS'
+      || (t.u === 'FETCH' && toks[k + 1] && ['FIRST', 'NEXT'].includes(toks[k + 1].u))
+      || (t.u === 'TOP' && toks[k - 1] && toks[k - 1].u === 'SELECT'));
+    if (foreign !== -1 && (i === -1 || foreign <= i)) i = foreign;
+    if (i === -1 && (m = message.match(/near "(.+)": syntax error/i))) {
+      const word = m[1];
+      i = findTok(toks, t => t.t === word);
+    }
+    return i === -1 ? null : { i };
+  }
+  if ((m = message.match(/no such column: (.+)$/i))) {
+    const parts = m[1].trim().split('.');
+    if (parts.length === 2) {
+      const i = findTok(toks, (t, k) => t.t.toLowerCase() === parts[0].toLowerCase()
+        && toks[k + 1] && toks[k + 1].t === '.' && toks[k + 2] && toks[k + 2].t.toLowerCase() === parts[1].toLowerCase());
+      return i === -1 ? null : { i, len: 3 };
+    }
+    const i = findTok(toks, (t, k) => t.t.toLowerCase() === parts[0].toLowerCase() && !(toks[k - 1] && toks[k - 1].t === '.'));
+    return i === -1 ? null : { i };
+  }
+  if ((m = message.match(/ambiguous column name: (.+)$/i))) {
+    const col = m[1].trim().toLowerCase();
+    const i = findTok(toks, (t, k) => t.t.toLowerCase() === col && !(toks[k - 1] && toks[k - 1].t === '.'));
+    return i === -1 ? null : { i };
+  }
+  if ((m = message.match(/no such table: (?:main\.)?(.+)$/i))) {
+    const name = m[1].trim().toLowerCase();
+    const i = findTok(toks, t => t.t.toLowerCase() === name);
+    return i === -1 ? null : { i };
+  }
+  if ((m = message.match(/no such function: (.+)$/i)) || (m = message.match(/misuse of (?:aggregate|window) function (\w+)\(\)/i))) {
+    const name = m[1].trim().toLowerCase();
+    const where = findTok(toks, t => t.u === 'WHERE');
+    let i = findTok(toks, (t, k) => t.t.toLowerCase() === name && toks[k + 1] && toks[k + 1].t === '(', where === -1 ? 0 : where);
+    if (i === -1) i = findTok(toks, (t, k) => t.t.toLowerCase() === name && toks[k + 1] && toks[k + 1].t === '(');
+    return i === -1 ? null : { i };
+  }
+  return null;
+}
+
+// Erklaerung in normaler Sprache: [Ueberschrift, Text] oder null
+function explainError(query, message, toks, loc, hint) {
+  const X = T.errx;
+  const i = loc && loc.i !== undefined ? loc.i : -1;
+  const t = i >= 0 ? toks[i] : null;
+  const p = i > 0 ? toks[i - 1] : null;
+  const pp = i > 1 ? toks[i - 2] : null;
+  const hasSeq = (a, b) => findTok(toks, (tk, k) => tk.u === a && toks[k + 1] && (!b || b.includes(toks[k + 1].u))) !== -1;
+  let m;
+
+  if (/incomplete input/i.test(message)) {
+    let depth = 0;
+    toks.forEach(tk => { if (tk.t === '(') depth++; else if (tk.t === ')') depth--; });
+    const last = toks[toks.length - 1];
+    if (last && /^'/.test(last.t) && !/^'(?:[^']|'')*'$/.test(last.t)) return X.unclosedString;
+    if (depth > 0) return X.missingParen(depth);
+    return last ? X.endsEarly(last.t) : null;
+  }
+  if ((m = message.match(/unrecognized token: "(.*)"$/i))) {
+    if (/^['"]/.test(m[1])) return X.unclosedString;
+    return X.badChar(m[1].slice(0, 3));
+  }
+  if (/syntax error/i.test(message)) {
+    if (hint && hint.dataset.kind === 'keyword') return X.keywordTypo(hint.dataset.wrong, hint.dataset.right);
+    if (findTok(toks, tk => tk.u === 'MINUS') !== -1) return X.oracleMinus;
+    if (hasSeq('FETCH', ['FIRST', 'NEXT'])) return X.oracleFetch;
+    if (hasSeq('SELECT', ['TOP'])) return X.top;
+    if (!t) return null;
+    const CLAUSES = ['FROM', 'WHERE', 'GROUP', 'ORDER', 'HAVING', 'LIMIT', 'UNION', 'EXCEPT', 'INTERSECT', 'ON', ')'];
+    if (p && p.t === ',' && CLAUSES.includes(t.u)) return X.trailingComma(t.u === ')' ? ')' : t.u);
+    if (p && (p.u === 'GROUP' || p.u === 'ORDER') && t.u !== 'BY') return X.missingBy(p.u);
+    if (t.u === 'WHERE') {
+      // gab es in derselben Klammerebene schon ein WHERE nach dem letzten SELECT?
+      let depth = 0, seen = false;
+      for (let k = i - 1; k >= 0; k--) {
+        const tk = toks[k];
+        if (tk.t === ')') depth++;
+        else if (tk.t === '(') { if (depth === 0) break; depth--; }
+        else if (depth === 0 && tk.u === 'SELECT') break;
+        else if (depth === 0 && tk.u === 'WHERE') { seen = true; break; }
+      }
+      if (seen) return X.doubleWhere;
+    }
+    if (t.t === ')') {
+      let depth = 0;
+      for (let k = 0; k <= i; k++) { if (toks[k].t === '(') depth++; else if (toks[k].t === ')') depth--; }
+      if (depth < 0) return X.extraParen;
+    }
+    if (isNameTok(t) && isNameTok(p) && pp && (isNameTok(pp) || /^[\d')]/.test(pp.t))) return X.missingComma(p.t, t.t);
+    return X.syntaxGeneric(t.t);
+  }
+  if ((m = message.match(/ambiguous column name: (.+)$/i))) {
+    const col = m[1].trim();
+    const tables = tablesInQuery(query).filter(tb => (TABLE_COLUMNS[tb] || []).some(c => columnName(c).toLowerCase() === col.toLowerCase()));
+    const aliasMap = buildAliasMap(query, ALL_TABLE_NAMES);
+    let ex = (tables[0] || 'Tabelle') + '.' + col;
+    if (tables[0]) {
+      const aliasTok = toks.find(tk => isWordTok(tk) && aliasMap[tk.t.toLowerCase()] === tables[0] && tk.t.toLowerCase() !== tables[0].toLowerCase());
+      if (aliasTok) ex = aliasTok.t + '.' + col;
+    }
+    return X.ambiguous(col, tables.join(', ') || '…', ex);
+  }
+  if ((m = message.match(/misuse of (?:aggregate|window) function (\w+)\(\)/i))) return X.aggInWhere(m[1].toUpperCase());
+  if ((m = message.match(/sub-select returns (\d+) columns/i))) return X.subCols(m[1]);
+  if ((m = message.match(/(ORDER|GROUP) BY term out of range - should be between 1 and (\d+)/i))) return X.termRange(m[1].toUpperCase(), m[2]);
+  if (/HAVING clause on a non-aggregate query|GROUP BY clause is required before HAVING/i.test(message)) return X.havingNoGroup;
+  if ((m = message.match(/SELECTs to the left and right of (.+?) do not have the same number/i))) return X.setOpCols(m[1].toUpperCase());
+  if ((m = message.match(/no such column: (.+)$/i))) {
+    const raw = m[1].trim();
+    if (raw.toLowerCase() === 'rownum') return X.rownum;
+    const parts = raw.split('.');
+    if (parts.length === 2) {
+      const table = buildAliasMap(query, ALL_TABLE_NAMES)[parts[0].toLowerCase()];
+      if (!table) return X.unknownAlias(parts[0]);
+      return X.colNotInTable(parts[1], table);
+    }
+    const COMPARE = ['=', '==', '<>', '!=', '<', '>', '<=', '>=', 'LIKE'];
+    const inList = p && (p.t === '(' || p.t === ',') && findTok(toks, (tk, k) => tk.u === 'IN' && toks[k + 1] && toks[k + 1].t === '(' && k < i) !== -1;
+    if (p && (COMPARE.includes(p.u) || inList) && !(hint && hint.dataset.wrong)) return X.probablyString(raw);
+    return X.colMissing(raw);
+  }
+  if ((m = message.match(/no such table: (?:main\.)?(.+)$/i))) {
+    const name = m[1].trim();
+    return name.toLowerCase() === 'dual' ? X.dual : X.tableMissing(name);
+  }
+  if ((m = message.match(/no such function: (.+)$/i))) return X.funcMissing(m[1].trim());
+  return null;
+}
+
+// Ausschnitt mit ^^^ unter der Fehlerstelle (pos/len beziehen sich auf den Editortext)
+function errorSnippet(full, pos, len) {
+  const lineStart = full.lastIndexOf('\n', pos - 1) + 1;
+  let lineEnd = full.indexOf('\n', pos);
+  if (lineEnd === -1) lineEnd = full.length;
+  let line = full.slice(lineStart, lineEnd).replace(/\t/g, ' ');
+  let col = pos - lineStart;
+  let width = Math.max(1, Math.min(len, lineEnd - pos) || 1);
+  // lange Zeilen um die Fehlerstelle herum kuerzen
+  const MAX = 90;
+  if (line.length > MAX) {
+    const from = Math.max(0, Math.min(col - 40, line.length - MAX));
+    const cut = line.slice(from, from + MAX);
+    line = (from > 0 ? '…' : '') + cut + (from + MAX < line.length ? '…' : '');
+    col = col - from + (from > 0 ? 1 : 0);
+    width = Math.min(width, MAX - (col - (from > 0 ? 1 : 0)));
+  }
+  const lineNo = full.slice(0, lineStart).split('\n').length;
+  const prevStart = lineStart > 0 ? full.lastIndexOf('\n', lineStart - 2) + 1 : -1;
+  const prev = prevStart >= 0 ? full.slice(prevStart, lineStart - 1).replace(/\t/g, ' ') : null;
+  return { lineNo, col: pos - lineStart + 1, line, prev: prev && prev.length <= MAX && line[0] !== '…' ? prev : null,
+           caret: ' '.repeat(Math.max(0, col)) + '^'.repeat(Math.max(1, width)) };
+}
+
+function showError(query, message, lead) {
   const errorArea = document.getElementById('error-area');
   errorArea.innerHTML = '';
-  const msg = document.createElement('div');
-  msg.className = 'error-msg';
-  msg.textContent = message;
-  errorArea.appendChild(msg);
-  const hint = buildSuggestion(query, message);
+  errorMark = null;
+  const ta = document.getElementById('sql-input');
+  const full = ta.value;
+  const offset = typeof lead === 'number' && full.slice(lead, lead + query.length) === query ? lead : full.indexOf(query);
+
+  let hint = null, toks = [], loc = null, why = null;
+  try { hint = buildSuggestion(query, message); } catch (e) { hint = null; }
+  try {
+    toks = sqlTokens(query);
+    loc = locateError(query, message, toks, hint);
+    why = explainError(query, message, toks, loc, hint);
+  } catch (e) { loc = null; why = null; } // Erklaerung ist Zusatz, darf die Anzeige nie verhindern
+
+  // 1. Vermutete Fehlerstelle
+  if (loc && offset >= 0) {
+    let pos, len = 0, word = '';
+    if (loc.end) {
+      const trimmed = query.replace(/\s+$/, '');
+      pos = offset + trimmed.length;
+    } else {
+      const a = toks[loc.i], b = toks[Math.min(toks.length - 1, loc.i + (loc.len || 1) - 1)];
+      pos = offset + a.s;
+      len = b.e - a.s;
+      word = query.slice(a.s, b.e);
+    }
+    const snip = errorSnippet(full, pos, len);
+    const head = document.createElement('div');
+    head.className = 'err-loc';
+    const tag = document.createElement('span');
+    tag.className = 'err-tag';
+    tag.textContent = T.errx.tag;
+    head.appendChild(tag);
+    head.appendChild(document.createTextNode(loc.end ? T.errx.atEnd(snip.lineNo) : T.errx.where(snip.lineNo, snip.col, word)));
+    errorArea.appendChild(head);
+    const pre = document.createElement('pre');
+    pre.className = 'err-snippet';
+    if (snip.prev !== null && snip.prev.trim()) {
+      const dim = document.createElement('span');
+      dim.className = 'err-prev';
+      dim.textContent = snip.prev + '\n';
+      pre.appendChild(dim);
+    }
+    pre.appendChild(document.createTextNode(snip.line + '\n'));
+    const caret = document.createElement('span');
+    caret.className = 'err-caret';
+    caret.textContent = snip.caret;
+    pre.appendChild(caret);
+    errorArea.appendChild(pre);
+    if (len > 0) errorMark = { value: full, s: pos, e: pos + len };
+  }
+
+  // 2. Erklaerung
+  if (why) {
+    const box = document.createElement('div');
+    box.className = 'err-explain';
+    const strong = document.createElement('strong');
+    strong.textContent = why[0];
+    box.appendChild(strong);
+    box.appendChild(document.createTextNode(' ' + why[1]));
+    errorArea.appendChild(box);
+  }
+
+  // Spaltenliste weglassen, wenn die Erklaerung schon sagt, worum es geht
+  if (hint && !hint.dataset.wrong && why && why[2]) hint = null;
   if (hint) errorArea.appendChild(hint);
+
+  // Originalmeldung: gross, wenn es sonst nichts gibt, sonst klein darunter
+  const msg = document.createElement('div');
+  if (loc || why) {
+    msg.className = 'err-raw';
+    msg.textContent = T.errx.raw + message;
+  } else {
+    msg.className = 'error-msg';
+    msg.textContent = message;
+  }
+  errorArea.appendChild(msg);
+  syncEditor();
 }
 
 // ---------- "Meintest du …?" nach einem Fehler (nur beim Ausführen, nie beim Tippen) ----------
@@ -233,7 +520,11 @@ function buildSuggestion(query, message) {
     }
   }
   if (!options.length) return null;
-  return makeHint(wrong, options, null, kind);
+  const el = makeHint(wrong, options, null, kind);
+  el.dataset.wrong = wrong;
+  el.dataset.right = options[0];
+  el.dataset.kind = kind === T.kindKeyword ? 'keyword' : 'other';
+  return el;
 }
 
 function makeHint(wrong, options, plainText, kind) {
@@ -840,8 +1131,11 @@ document.querySelectorAll('.viz-tab').forEach(btn => {
 })();
 
 function runQuery() {
-  const sql = document.getElementById('sql-input').value.trim();
+  const raw = document.getElementById('sql-input').value;
+  const sql = raw.trim();
+  const lead = raw.length - raw.replace(/^\s+/, '').length;
   const errorArea = document.getElementById('error-area');
+  if (errorMark) { errorMark = null; syncEditor(); }
   const statusLine = document.getElementById('status-line');
   const resultsDiv = document.getElementById('results');
   errorArea.innerHTML = '';
@@ -861,7 +1155,7 @@ function runQuery() {
   } catch (err) {
     lastRun = { sql, error: err.message || String(err), results: null };
     addToHistory(sql, false);
-    showError(sql, err.message || String(err));
+    showError(sql, err.message || String(err), lead);
   }
 }
 
@@ -1150,7 +1444,16 @@ function syncEditor() {
   ta.style.height = 'auto';
   ta.style.height = ta.scrollHeight + 'px';
   // abschliessender Zeilenumbruch bleibt sonst unsichtbar
-  hl.innerHTML = highlightSql(ta.value) + '\n';
+  const v = ta.value;
+  if (errorMark && errorMark.value === v && errorMark.e <= v.length && errorMark.s < errorMark.e) {
+    // Fehlerstelle unterstreichen, bis der Text geaendert wird
+    hl.innerHTML = highlightSql(v.slice(0, errorMark.s))
+      + '<span class="sql-err">' + highlightSql(v.slice(errorMark.s, errorMark.e)) + '</span>'
+      + highlightSql(v.slice(errorMark.e)) + '\n';
+  } else {
+    errorMark = null;
+    hl.innerHTML = highlightSql(v) + '\n';
+  }
 }
 window.addEventListener('resize', syncEditor);
 

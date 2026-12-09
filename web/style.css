@@ -199,6 +199,23 @@ button.run:disabled{opacity:0.4; cursor:default;}
   font-family:var(--mono); font-size:13px; color:var(--error);
   white-space:pre-wrap; line-height:1.6; margin-bottom:8px;
 }
+.err-loc{font-family:var(--mono); font-size:13px; color:var(--error); line-height:1.6; margin-bottom:6px;}
+.err-tag{
+  display:inline-block; font-family:var(--sans); font-size:10.5px; font-weight:600; letter-spacing:0.3px;
+  text-transform:uppercase; color:var(--error); background:var(--error-bg);
+  border:1px solid var(--error); border-radius:4px; padding:0 6px; margin-right:8px; vertical-align:1px;
+}
+.err-snippet{
+  font-family:var(--mono); font-size:13px; line-height:1.5; color:var(--text);
+  background:var(--note-bg); border:1px solid var(--border); border-radius:8px;
+  padding:10px 14px; margin:0 0 10px; overflow-x:auto; white-space:pre;
+}
+.err-prev{color:var(--muted);}
+.err-caret{color:var(--error); font-weight:700;}
+.err-explain{font-family:var(--sans); font-size:14px; line-height:1.55; color:var(--text); margin-bottom:8px;}
+.err-explain strong{color:var(--error);}
+.err-raw{font-family:var(--mono); font-size:11.5px; color:var(--muted); margin-top:6px;}
+.sql-err{text-decoration:underline wavy var(--error); text-decoration-skip-ink:none; text-underline-offset:3px;}
 button.explain{
   background:none; border:none; color:var(--muted); font-size:12.5px;
   font-family:var(--sans); padding:0; cursor:pointer; text-decoration:underline;
