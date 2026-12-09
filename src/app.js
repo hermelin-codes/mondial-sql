@@ -343,6 +343,13 @@ function errorSnippet(full, pos, len) {
            caret: ' '.repeat(Math.max(0, col)) + '^'.repeat(Math.max(1, width)) };
 }
 
+function makeErrTag() {
+  const tag = document.createElement('span');
+  tag.className = 'err-tag';
+  tag.textContent = T.errx.tag;
+  return tag;
+}
+
 function showError(query, message, lead) {
   const errorArea = document.getElementById('error-area');
   errorArea.innerHTML = '';
@@ -374,10 +381,8 @@ function showError(query, message, lead) {
     const snip = errorSnippet(full, pos, len);
     const head = document.createElement('div');
     head.className = 'err-loc';
-    const tag = document.createElement('span');
-    tag.className = 'err-tag';
-    tag.textContent = T.errx.tag;
-    head.appendChild(tag);
+    // Ohne Erklaerung ist die Fehlerstelle selbst die Vermutung
+    if (!why) head.appendChild(makeErrTag());
     head.appendChild(document.createTextNode(loc.end ? T.errx.atEnd(snip.lineNo) : T.errx.where(snip.lineNo, snip.col, word)));
     errorArea.appendChild(head);
     const pre = document.createElement('pre');
@@ -401,6 +406,7 @@ function showError(query, message, lead) {
   if (why) {
     const box = document.createElement('div');
     box.className = 'err-explain';
+    box.appendChild(makeErrTag());
     const strong = document.createElement('strong');
     strong.textContent = why[0];
     box.appendChild(strong);
