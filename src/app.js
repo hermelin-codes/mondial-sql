@@ -1553,12 +1553,11 @@ document.addEventListener('click', (e) => {
 });
 
 // ---------- Groesse per Ziehen ----------
-// Drei Griffe: Unterkante des Editors, Trennlinie Editor/Diagramm, Unterkante des Diagramms.
+// Zwei Griffe: Unterkante des Editors und Unterkante des Diagramms.
 // Werte werden begrenzt und im localStorage gemerkt. Doppelklick setzt zurueck.
 const SIZE_KEY = 'mondial-sizes';
 const SIZE_LIMITS = {
   editorH: [120, 1200],
-  vizW: [340, 1100],
   erH: [220, 1400],
 };
 let sizes = {};
@@ -1581,27 +1580,9 @@ function saveSizes() {
   try { localStorage.setItem(SIZE_KEY, JSON.stringify(sizes)); } catch (e) {}
 }
 
-// Breite der rechten Spalte so begrenzen, dass der Editor nicht zu schmal wird
-function maxVizWidth() {
-  const row = document.querySelector('.work-row');
-  const w = row ? row.clientWidth : window.innerWidth;
-  return Math.max(SIZE_LIMITS.vizW[0], Math.min(SIZE_LIMITS.vizW[1], w - 36 - 360));
-}
-
 function applySizes() {
   const ta = document.getElementById('sql-input');
-  const row = document.querySelector('.work-row');
   if (ta) ta.style.minHeight = sizes.editorH ? sizes.editorH + 'px' : '';
-  if (row) {
-    if (sizes.vizW) {
-      const w = Math.min(sizes.vizW, maxVizWidth());
-      row.style.setProperty('--viz-w', w + 'px');
-      row.classList.add('custom-split');
-    } else {
-      row.style.removeProperty('--viz-w');
-      row.classList.remove('custom-split');
-    }
-  }
   erHeight = sizes.erH || ER_HEIGHT_DEFAULT;
   const svgEl = document.getElementById('er-svg');
   if (svgEl) svgEl.setAttribute('height', erHeight);
@@ -1632,7 +1613,7 @@ function startResize(e, handle, axis, getStart, apply, done) {
     handle.removeEventListener('pointercancel', end);
     handle.removeEventListener('lostpointercapture', end);
     handle.classList.remove('dragging');
-    document.body.classList.remove('resizing', 'resizing-x', 'resizing-y');
+    document.body.classList.remove('resizing', 'resizing-y');
     done();
   };
   handle.addEventListener('pointermove', move);
@@ -1650,15 +1631,6 @@ const RESIZERS = {
       return ta ? ta.getBoundingClientRect().height : 260;
     },
     set: (v) => { sizes.editorH = clampSize('editorH', v); applySizes(); },
-  },
-  'col-resize': {
-    // Griff sitzt links der Spalte: nach links ziehen macht das Diagramm breiter
-    key: 'vizW', axis: 'x', invert: true,
-    get: () => {
-      const col = document.querySelector('.viz-col');
-      return col ? col.getBoundingClientRect().width : 560;
-    },
-    set: (v) => { sizes.vizW = Math.min(clampSize('vizW', v), maxVizWidth()); applySizes(); },
   },
   'er-resize': {
     key: 'erH', axis: 'y',
@@ -1711,13 +1683,10 @@ document.addEventListener('keydown', (e) => {
   saveSizes();
 });
 
-window.addEventListener('resize', () => { if (sizes.vizW) applySizes(); });
 
 (function setupResizers() {
-  ['editor-resize', 'col-resize'].forEach(id => {
-    const el = document.getElementById(id);
-    if (el) el.title = T.resizeTitle;
-  });
+  const editorHandle = document.getElementById('editor-resize');
+  if (editorHandle) editorHandle.title = T.resizeTitle;
   sizes = loadSizes();
   erHeight = sizes.erH || ER_HEIGHT_DEFAULT;
   // applySizes erst in init(), nachdem der Editor befuellt ist

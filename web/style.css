@@ -76,12 +76,7 @@ body{
 }
 
 /* ---------- Groesse per Ziehen ---------- */
-/* Breite der rechten Spalte kommt aus --viz-w (per JS gesetzt), sonst bleibt alles wie vorher */
-@media (min-width: 1331px){
-  .work-row.custom-split .viz-col{width:var(--viz-w, 560px);}
-  .work-row.custom-split .editor-col{max-width:none;}
-}
-.viz-col, .editor-input, .editor-wrap{position:relative;}
+.editor-input, .editor-wrap{position:relative;}
 .resize-handle{position:absolute; z-index:3; touch-action:none; outline:none;}
 .resize-handle::after{
   content:''; position:absolute; border-radius:2px; background:var(--muted-2);
@@ -91,12 +86,8 @@ body{
 .resize-handle.rh-y{left:0; right:0; bottom:-4px; height:9px; cursor:ns-resize;}
 .resize-handle.rh-y::after{left:calc(50% - 22px); width:44px; top:3px; height:3px;}
 /* sitzt mitten in der 36px-Luecke zwischen Editor und Diagramm */
-.resize-handle.rh-x{top:0; bottom:0; left:-23px; width:10px; cursor:ew-resize;}
-.resize-handle.rh-x::after{top:calc(50% - 22px); height:44px; left:3px; width:3px;}
-@media (max-width: 1330px){ .resize-handle.rh-x{display:none;} }
 .er-canvas{position:relative;}
 body.resizing, body.resizing *{user-select:none !important; -webkit-user-select:none !important;}
-body.resizing-x, body.resizing-x *{cursor:ew-resize !important;}
 body.resizing-y, body.resizing-y *{cursor:ns-resize !important;}
 
 .topbar{
