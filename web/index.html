@@ -18,6 +18,7 @@
         <div class="editor-input">
           <pre id="sql-highlight" aria-hidden="true"></pre>
           <textarea id="sql-input" aria-label="{{sqlLabel}}" placeholder="SELECT * FROM Country WHERE Population > 50000000 ORDER BY Population DESC;" spellcheck="false"></textarea>
+          <div class="resize-handle rh-y" id="editor-resize" role="separator" aria-orientation="horizontal" tabindex="0"></div>
         </div>
         <div class="editor-footer">
           <button class="run" id="run-btn">{{run}}</button>
@@ -45,6 +46,7 @@
     </div>
 
     <div class="viz-col">
+      <div class="resize-handle rh-x" id="col-resize" role="separator" aria-orientation="vertical" tabindex="0"></div>
       <div class="viz-tabs">
         <button type="button" class="viz-tab active" data-viz="er">{{tabTables}}</button>
         <button type="button" class="viz-tab" data-viz="pipeline">{{tabPipeline}}</button>

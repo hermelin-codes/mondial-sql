@@ -12,14 +12,42 @@ function updateThemeButton() {
   btn.textContent = currentTheme() === 'dark' ? (EN ? '☀ light' : '☀ hell') : (EN ? '☾ dark' : '☾ dunkel');
 }
 
-document.getElementById('theme-toggle').addEventListener('click', () => {
-  const next = currentTheme() === 'dark' ? 'light' : 'dark';
-  document.documentElement.setAttribute('data-theme', next);
-  try { localStorage.setItem('mondial-theme', next); } catch (e) {}
+// Systemeinstellung des Browsers (hell/dunkel). Ohne eigene Wahl folgt die Seite ihr, auch live.
+const darkQuery = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+const systemTheme = () => (darkQuery && darkQuery.matches ? 'dark' : 'light');
+
+function setTheme(t) {
+  if (t === currentTheme()) return;
+  document.documentElement.setAttribute('data-theme', t);
   updateThemeButton();
   document.dispatchEvent(new Event('themechange'));
+}
+
+const btnEl = document.getElementById('theme-toggle');
+if (btnEl) btnEl.addEventListener('click', () => {
+  const next = currentTheme() === 'dark' ? 'light' : 'dark';
+  // Nur eine Abweichung vom System merken. Wer zurück auf die Systemfarbe schaltet,
+  // folgt danach wieder automatisch dem Browser.
+  try {
+    if (next === systemTheme()) localStorage.removeItem('mondial-theme');
+    else localStorage.setItem('mondial-theme', next);
+  } catch (e) {}
+  setTheme(next);
 });
 updateThemeButton();
+
+// Altlast: früher wurde jeder Klick gespeichert, auch wenn er der Systemfarbe entsprach
+try { if (localStorage.getItem('mondial-theme') === systemTheme()) localStorage.removeItem('mondial-theme'); } catch (e) {}
+
+if (darkQuery) {
+  const onSystemChange = () => {
+    let saved = null;
+    try { saved = localStorage.getItem('mondial-theme'); } catch (e) {}
+    if (saved !== 'dark' && saved !== 'light') setTheme(systemTheme());
+  };
+  if (darkQuery.addEventListener) darkQuery.addEventListener('change', onSystemChange);
+  else if (darkQuery.addListener) darkQuery.addListener(onSystemChange); // altes Safari
+}
 
 // Sprachwahl merken, damit die automatische Weiterleitung sie respektiert.
 // Auf der Startseite wandert die aktuelle Abfrage mit in die andere Sprache.

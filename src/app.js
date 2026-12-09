@@ -285,6 +285,8 @@ const ER_HEAD_H = 22;
 const ER_ROW_H = 12.5;
 const ER_GAP = 8;
 const ER_VIEWBOX = { w: 640, h: 380 };
+const ER_HEIGHT_DEFAULT = 440;
+let erHeight = ER_HEIGHT_DEFAULT; // Hoehe des Diagramms in px, per Ziehen aenderbar
 
 // Positionen dynamisch berechnen (abhängig davon, welche Tabellen ausgeklappt sind).
 function computeLayout(expandedSet) {
@@ -533,7 +535,7 @@ function renderERDiagram(sql) {
     nodesSvg += box;
   }
 
-  const svg = `<svg id="er-svg" viewBox="0 0 ${ER_VIEWBOX.w} ${viewH}" width="100%" height="440" preserveAspectRatio="xMidYMin meet">
+  const svg = `<svg id="er-svg" viewBox="0 0 ${ER_VIEWBOX.w} ${viewH}" width="100%" height="${erHeight}" preserveAspectRatio="xMidYMin meet">
     <g id="er-viewport" transform="${erTransform()}">${edgesSvg}${nodesSvg}</g>
   </svg>`;
 
@@ -543,7 +545,7 @@ function renderERDiagram(sql) {
     : '';
 
   let html = `<div class="viz-heading"><span>${T.erHeading}</span>${statusHtml}</div>
-    <div class="er-canvas" id="er-canvas-wrap">${svg}</div>
+    <div class="er-canvas" id="er-canvas-wrap">${svg}<div class="resize-handle rh-y" id="er-resize" role="separator" aria-orientation="horizontal" tabindex="0" title="${T.resizeTitle}"></div></div>
     <div class="er-controls">
       <button type="button" class="er-zoom-btn" id="er-zoom-out" title="${T.zoomOut}">&minus;</button>
       <button type="button" class="er-zoom-btn" id="er-zoom-in" title="${T.zoomIn}">+</button>
@@ -640,10 +642,14 @@ document.querySelectorAll('.viz-tab').forEach(btn => {
     if (Math.abs(dx) + Math.abs(dy) > 3) dragMoved = true;
     const svgEl = document.getElementById('er-svg');
     if (!svgEl) return;
+    // Ein Massstab fuer beide Achsen (preserveAspectRatio meet), sonst verrutscht das
+    // Verschieben, sobald das Diagramm hoeher oder breiter gezogen wurde
+    const ctm = svgEl.getScreenCTM();
     const rect = svgEl.getBoundingClientRect();
-    if (!rect.width || !rect.height) return;
-    erPanX = startPan.x + dx * (ER_VIEWBOX.w / rect.width);
-    erPanY = startPan.y + dy * (ER_VIEWBOX.h / rect.height);
+    const s = ctm && ctm.a ? ctm.a : rect.width / ER_VIEWBOX.w;
+    if (!s || !isFinite(s)) return;
+    erPanX = startPan.x + dx / s;
+    erPanY = startPan.y + dy / s;
     applyErTransform();
   });
 
@@ -1106,6 +1112,177 @@ document.addEventListener('click', (e) => {
   }
 });
 
+// ---------- Groesse per Ziehen ----------
+// Drei Griffe: Unterkante des Editors, Trennlinie Editor/Diagramm, Unterkante des Diagramms.
+// Werte werden begrenzt und im localStorage gemerkt. Doppelklick setzt zurueck.
+const SIZE_KEY = 'mondial-sizes';
+const SIZE_LIMITS = {
+  editorH: [120, 1200],
+  vizW: [340, 1100],
+  erH: [220, 1400],
+};
+let sizes = {};
+
+function clampSize(key, v) {
+  const [lo, hi] = SIZE_LIMITS[key];
+  return Math.round(Math.min(hi, Math.max(lo, v)));
+}
+function loadSizes() {
+  let raw = {};
+  try { raw = JSON.parse(localStorage.getItem(SIZE_KEY) || '{}') || {}; } catch (e) { raw = {}; }
+  const out = {};
+  for (const k of Object.keys(SIZE_LIMITS)) {
+    const v = Number(raw[k]);
+    if (Number.isFinite(v) && v > 0) out[k] = clampSize(k, v);
+  }
+  return out;
+}
+function saveSizes() {
+  try { localStorage.setItem(SIZE_KEY, JSON.stringify(sizes)); } catch (e) {}
+}
+
+// Breite der rechten Spalte so begrenzen, dass der Editor nicht zu schmal wird
+function maxVizWidth() {
+  const row = document.querySelector('.work-row');
+  const w = row ? row.clientWidth : window.innerWidth;
+  return Math.max(SIZE_LIMITS.vizW[0], Math.min(SIZE_LIMITS.vizW[1], w - 36 - 360));
+}
+
+function applySizes() {
+  const ta = document.getElementById('sql-input');
+  const row = document.querySelector('.work-row');
+  if (ta) ta.style.minHeight = sizes.editorH ? sizes.editorH + 'px' : '';
+  if (row) {
+    if (sizes.vizW) {
+      const w = Math.min(sizes.vizW, maxVizWidth());
+      row.style.setProperty('--viz-w', w + 'px');
+      row.classList.add('custom-split');
+    } else {
+      row.style.removeProperty('--viz-w');
+      row.classList.remove('custom-split');
+    }
+  }
+  erHeight = sizes.erH || ER_HEIGHT_DEFAULT;
+  const svgEl = document.getElementById('er-svg');
+  if (svgEl) svgEl.setAttribute('height', erHeight);
+  syncEditor();
+}
+
+// Gemeinsame Zieh-Logik fuer alle Griffe (Maus, Stift, Touch)
+function startResize(e, handle, axis, getStart, apply, done) {
+  if (e.button !== undefined && e.button !== 0) return;
+  e.preventDefault();
+  e.stopPropagation();
+  const startPos = axis === 'x' ? e.clientX : e.clientY;
+  const startVal = getStart();
+  let frame = 0, lastPos = startPos;
+  try { handle.setPointerCapture(e.pointerId); } catch (err) {}
+  handle.classList.add('dragging');
+  document.body.classList.add('resizing', 'resizing-' + axis);
+
+  const move = (ev) => {
+    lastPos = axis === 'x' ? ev.clientX : ev.clientY;
+    if (frame) return;
+    frame = requestAnimationFrame(() => { frame = 0; apply(startVal, lastPos - startPos); });
+  };
+  const end = () => {
+    if (frame) { cancelAnimationFrame(frame); frame = 0; apply(startVal, lastPos - startPos); }
+    handle.removeEventListener('pointermove', move);
+    handle.removeEventListener('pointerup', end);
+    handle.removeEventListener('pointercancel', end);
+    handle.removeEventListener('lostpointercapture', end);
+    handle.classList.remove('dragging');
+    document.body.classList.remove('resizing', 'resizing-x', 'resizing-y');
+    done();
+  };
+  handle.addEventListener('pointermove', move);
+  handle.addEventListener('pointerup', end);
+  handle.addEventListener('pointercancel', end);
+  handle.addEventListener('lostpointercapture', end);
+}
+
+// Je Griff: aktuelle Groesse lesen, neue setzen
+const RESIZERS = {
+  'editor-resize': {
+    key: 'editorH', axis: 'y',
+    get: () => {
+      const ta = document.getElementById('sql-input');
+      return ta ? ta.getBoundingClientRect().height : 260;
+    },
+    set: (v) => { sizes.editorH = clampSize('editorH', v); applySizes(); },
+  },
+  'col-resize': {
+    // Griff sitzt links der Spalte: nach links ziehen macht das Diagramm breiter
+    key: 'vizW', axis: 'x', invert: true,
+    get: () => {
+      const col = document.querySelector('.viz-col');
+      return col ? col.getBoundingClientRect().width : 560;
+    },
+    set: (v) => { sizes.vizW = Math.min(clampSize('vizW', v), maxVizWidth()); applySizes(); },
+  },
+  'er-resize': {
+    key: 'erH', axis: 'y',
+    get: () => {
+      const svgEl = document.getElementById('er-svg');
+      return svgEl ? svgEl.getBoundingClientRect().height : erHeight;
+    },
+    set: (v) => { sizes.erH = clampSize('erH', v); applySizes(); },
+  },
+};
+
+function resizerFor(target) {
+  const handle = target && target.closest ? target.closest('.resize-handle') : null;
+  if (!handle || !RESIZERS[handle.id]) return null;
+  return { handle, r: RESIZERS[handle.id] };
+}
+
+// Delegiert, weil der Diagramm-Griff bei jedem Neuzeichnen neu entsteht
+document.addEventListener('pointerdown', (e) => {
+  const hit = resizerFor(e.target);
+  if (!hit) return;
+  const { handle, r } = hit;
+  startResize(e, handle, r.axis, r.get,
+    (start, delta) => r.set(start + (r.invert ? -delta : delta)),
+    saveSizes);
+});
+// Verhindert, dass der Diagramm-Griff ein Verschieben des Diagramms ausloest
+document.addEventListener('mousedown', (e) => { if (resizerFor(e.target)) e.stopPropagation(); }, true);
+
+document.addEventListener('dblclick', (e) => {
+  const hit = resizerFor(e.target);
+  if (!hit) return;
+  delete sizes[hit.r.key];
+  applySizes();
+  saveSizes();
+});
+
+// Tastatur: Pfeiltasten aendern die Groesse in 20er-Schritten
+document.addEventListener('keydown', (e) => {
+  const hit = resizerFor(e.target);
+  if (!hit) return;
+  const { r } = hit;
+  const keys = r.axis === 'x' ? ['ArrowLeft', 'ArrowRight'] : ['ArrowUp', 'ArrowDown'];
+  const i = keys.indexOf(e.key);
+  if (i === -1) return;
+  e.preventDefault();
+  let step = i === 0 ? -20 : 20;
+  if (r.invert) step = -step;
+  r.set(r.get() + step);
+  saveSizes();
+});
+
+window.addEventListener('resize', () => { if (sizes.vizW) applySizes(); });
+
+(function setupResizers() {
+  ['editor-resize', 'col-resize'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.title = T.resizeTitle;
+  });
+  sizes = loadSizes();
+  erHeight = sizes.erH || ER_HEIGHT_DEFAULT;
+  // applySizes erst in init(), nachdem der Editor befuellt ist
+})();
+
 // ---------- Start ----------
 // Schema, Tabellenliste und Diagramm stehen sofort bereit, die Datenbank (ca. 3 MB) kommt hinterher.
 (function init() {
@@ -1120,7 +1297,7 @@ document.addEventListener('click', (e) => {
   if (m) {
     try { document.getElementById('sql-input').value = decodeURIComponent(m[1]); } catch (e) {}
   }
-  syncEditor();
+  applySizes(); // ruft auch syncEditor auf
   updateViz(document.getElementById('sql-input').value);
 
   const runBtn = document.getElementById('run-btn');
