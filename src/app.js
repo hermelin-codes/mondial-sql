@@ -620,7 +620,7 @@ function renderERDiagram(sql) {
         const ty = p.y + ER_HEAD_H + 10 + i * ER_ROW_H;
         const isJoin = !!(joinColsByTable[name] && joinColsByTable[name].has(colName.toLowerCase()));
         const excluded = !isJoin && includedSet && !includedSet.has(colName.toLowerCase());
-        const fill = isJoin ? ER_COL.edgeActive : (excluded ? ER_COL.colOff : ER_COL.col);
+        const fill = excluded ? ER_COL.colOff : ER_COL.col;
         const deco = excluded ? ' text-decoration="line-through"' : (isJoin ? ' font-weight="700"' : '');
         box += `<text x="${p.x + 8}" y="${ty}" font-size="9" font-family="ui-monospace, monospace" fill="${fill}"${deco}>${escapeHtml(colName)}</text>`;
       });
