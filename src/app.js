@@ -574,22 +574,42 @@ function renderERDiagram(sql) {
   }
 
   // Spaltengenaue Join-Linien, z. B. Mountain.Name -> geo_Mountain.Mountain
-  let dotsSvg = '';
-  for (const j of colJoins) {
+  // Linien, die durch dieselbe Luecke laufen, bekommen je eine eigene Spur, damit sie nicht
+  // uebereinander liegen. Ein Rand in Hintergrundfarbe trennt sie sichtbar, wo sie sich kreuzen.
+  const geo = colJoins.map(j => {
     const pa = pos[j.a.table], pb = pos[j.b.table];
     const ya = rowY(pa, j.a.table, j.a.col), yb = rowY(pb, j.b.table, j.b.col);
-    let xa, xb, d;
+    let xa, xb;
     if (pa.col < pb.col) { xa = pa.x + pa.w; xb = pb.x; }
     else if (pa.col > pb.col) { xa = pa.x; xb = pb.x + pb.w; }
     else { xa = pa.x + pa.w; xb = pb.x + pb.w; }
-    if (pa.col === pb.col) {
-      const bow = 18 + Math.abs(ya - yb) * 0.12;
+    const same = pa.col === pb.col;
+    const group = same ? 'same|' + xa : Math.min(xa, xb) + '|' + Math.max(xa, xb);
+    return { j, xa, ya, xb, yb, same, group, lane: 0 };
+  });
+  const groups = {};
+  geo.forEach(g => { (groups[g.group] = groups[g.group] || []).push(g); });
+  Object.values(groups).forEach(list => {
+    list.sort((p, q) => (Math.min(p.ya, p.yb) - Math.min(q.ya, q.yb)) || (p.ya - q.ya));
+    // Abstand der Spuren: so breit, wie die Luecke zwischen den Boxen es hergibt
+    const width = list[0].same ? 30 : Math.abs(list[0].xb - list[0].xa) - 12;
+    const step = list.length > 1 ? Math.max(4, Math.min(14, width / (list.length - 1))) : 0;
+    list.forEach((g, i) => { g.lane = (g.same ? i : i - (list.length - 1) / 2) * step; });
+  });
+
+  let dotsSvg = '';
+  for (const g of geo) {
+    const { j, xa, ya, xb, yb } = g;
+    let d;
+    if (g.same) {
+      const bow = 18 + Math.abs(ya - yb) * 0.12 + g.lane;
       d = `M ${xa} ${ya} C ${xa + bow} ${ya}, ${xb + bow} ${yb}, ${xb} ${yb}`;
     } else {
-      const mx = (xa + xb) / 2;
+      const mx = (xa + xb) / 2 + g.lane;
       d = `M ${xa} ${ya} C ${mx} ${ya}, ${mx} ${yb}, ${xb} ${yb}`;
     }
     const label = `${j.a.table}.${j.a.col} = ${j.b.table}.${j.b.col}`;
+    edgesSvg += `<path d="${d}" fill="none" stroke="${ER_COL.box}" stroke-width="5" />`;
     edgesSvg += `<path d="${d}" fill="none" stroke="${ER_COL.edgeActive}" stroke-width="1.6"><title>${escapeHtml(label)}</title></path>`;
     dotsSvg += `<circle cx="${xa}" cy="${ya}" r="2.4" fill="${ER_COL.edgeActive}" /><circle cx="${xb}" cy="${yb}" r="2.4" fill="${ER_COL.edgeActive}" />`;
   }
