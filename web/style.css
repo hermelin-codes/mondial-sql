@@ -288,7 +288,16 @@ table.result-table tr:hover td{background:var(--note-bg);}
 .ask-row{
   display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-top:12px;
 }
-.ask-label{font-size:11.5px; color:var(--muted); font-family:var(--mono); margin-right:4px;}
+.ask-toggle{
+  display:inline-flex; align-items:center; gap:5px;
+  font-size:11.5px; color:var(--muted); font-family:var(--mono);
+  background:none; border:none; padding:4px 2px; margin-right:4px; cursor:pointer;
+}
+.ask-toggle:hover, .ask-toggle[aria-expanded="true"]{color:var(--text);}
+.ask-chevron{display:inline-block; font-size:14px; line-height:1; transition:transform .15s;}
+.ask-toggle[aria-expanded="true"] .ask-chevron{transform:rotate(90deg);}
+.ask-links{display:inline-flex; align-items:center; gap:8px; flex-wrap:wrap;}
+.ask-links[hidden]{display:none;}
 a.ask-btn{
   display:inline-flex; align-items:center; gap:6px;
   padding:7px 14px; border-radius:7px; border:1px solid var(--border-2);

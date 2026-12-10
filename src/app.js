@@ -1292,6 +1292,18 @@ function setAskLinks() {
   document.getElementById('ask-gpt').href = 'https://chatgpt.com/?q=' + q;
   document.getElementById('ask-claude').href = 'https://claude.ai/new?q=' + q;
 }
+// Hilfe-Buttons sind eingeklappt, bis man auf "Hilfe" klickt
+(function setupAskToggle() {
+  const btn = document.getElementById('ask-toggle');
+  const links = document.getElementById('ask-links');
+  if (!btn || !links) return;
+  btn.addEventListener('click', () => {
+    const open = btn.getAttribute('aria-expanded') !== 'true';
+    btn.setAttribute('aria-expanded', String(open));
+    links.hidden = !open;
+  });
+})();
+
 ['ask-gpt', 'ask-claude'].forEach(id => {
   const a = document.getElementById(id);
   // href kurz vor dem Oeffnen aktualisieren (auch fuer Mittelklick / Rechtsklick)
