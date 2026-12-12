@@ -949,7 +949,7 @@ function renderERDiagram(sql) {
 
   const statusLabel = lastDetectionSource === 'sql' ? 'SQL-Plan' : 'Regex-Fallback';
   const statusHtml = hasQuery
-    ? `<span class="detect-status" title="${T.detectTitle(statusLabel)}"><span class="detect-dot ${lastDetectionSource}"></span>${statusLabel}</span>`
+    ? `<span class="detect-status" role="img" tabindex="0" title="${T.detectTitle(statusLabel)}" aria-label="${T.detectTitle(statusLabel)}"><span class="detect-dot ${lastDetectionSource}"></span></span>`
     : '';
 
   let html = `<div class="viz-heading"><span>${T.erHeading}</span>${statusHtml}</div>
